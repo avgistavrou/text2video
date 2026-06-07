@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual env
+.venv/
+venv/
+
+# Secrets
+.env
+
+# Generated media + run metadata
+outputs/
+*.mp4
+*.png
+*.jpg
+*.jpeg
+!docs/**/*.png
+
+# OS / editor
+.DS_Store
+Thumbs.db

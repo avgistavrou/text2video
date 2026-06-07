@@ -1,0 +1,19 @@
+# Batch input for `t2v batch prompts.example.yaml`.
+# Top-level `defaults` apply to every clip unless the clip overrides them.
+defaults:
+  video_model: kling-turbo
+  image_model: flux-dev
+  duration: 5
+  aspect: "16:9"
+  keyframe: true
+
+clips:
+  - prompt: "A lone astronaut walking across a windswept red desert at golden hour, cinematic, volumetric light"
+
+  - prompt: "Neon-soaked Tokyo alley in the rain, slow dolly forward, reflections on wet asphalt"
+    duration: 10
+    video_model: kling3-pro
+
+  - prompt: "Macro shot of dew drops rolling off a green leaf, soft morning light"
+    keyframe: false
+    video_model: wan

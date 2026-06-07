@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "text2video"
+version = "0.1.0"
+description = "CLI that turns text prompts into cinematic short mp4s via fal.ai pay-per-use models"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Avgi Stavrou" }]
+dependencies = [
+    "fal-client>=0.5.0",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "python-dotenv>=1.0.0",
+    "requests>=2.31.0",
+    "pyyaml>=6.0",
+    "pillow>=10.0.0",
+]
+
+[project.scripts]
+t2v = "t2v.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
