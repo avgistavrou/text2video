@@ -38,6 +38,61 @@ def estimate_video_cost(model: VideoModel, *, duration: int) -> CostLine:
     return CostLine(label=model.label, detail=detail, cost=cost)
 
 
+_PER_SECOND_UNITS = {"second", "seconds", "video_second", "video second"}
+_FLAT_UNITS = {"video", "videos", "generation", "request", "compute"}
+_IMAGE_UNITS = {"image", "images", "megapixel", "megapixels"}
+
+
+def _cost_from_live(unit: str | None, price: float, duration: int) -> float:
+    """Compute a cost from a live (unit_price, unit) pair."""
+    key = (unit or "").strip().lower()
+    if key in _PER_SECOND_UNITS:
+        return price * duration
+    # video / generation / image / unknown -> treat as flat per call.
+    return price
+
+
+def resolve_video_cost(
+    model: VideoModel,
+    *,
+    duration: int,
+    endpoint_id: str | None = None,
+    live_prices: dict[str, dict] | None = None,
+) -> CostLine:
+    """Live price for ``endpoint_id`` when available, else the registry estimate."""
+    if live_prices and endpoint_id:
+        entry = live_prices.get(endpoint_id)
+        if entry and entry.get("price") is not None:
+            price = float(entry["price"])
+            unit = entry.get("unit")
+            cost = _cost_from_live(unit, price, duration)
+            return CostLine(
+                label=model.label,
+                detail=f"live ${price:.4f}/{unit or 'call'}",
+                cost=cost,
+            )
+    return estimate_video_cost(model, duration=duration)
+
+
+def resolve_image_cost(
+    model: ImageModel,
+    *,
+    live_prices: dict[str, dict] | None = None,
+    num_images: int = 1,
+) -> CostLine:
+    if live_prices:
+        entry = live_prices.get(model.endpoint_id)
+        if entry and entry.get("price") is not None:
+            price = float(entry["price"])
+            unit = entry.get("unit")
+            return CostLine(
+                label=model.label,
+                detail=f"live ${price:.4f}/{unit or 'image'} x{num_images}",
+                cost=price * num_images,
+            )
+    return estimate_image_cost(model, num_images=num_images)
+
+
 def fetch_live_prices(
     pricing_url: str,
     endpoint_ids: list[str],

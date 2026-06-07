@@ -41,6 +41,10 @@ t2v gen "macro shot of coffee pouring into a glass, swirling cream, soft light" 
 
 # Vertical short for social
 t2v gen "astronaut walking across a red desert, golden hour, slow push-in" -a 9:16 -d 6
+# Note: --aspect sets the keyframe size; in image-to-video the model derives the
+# output aspect from that keyframe (the aspect param isn't re-sent). If you skip
+# the keyframe (--no-keyframe / --from-image) the aspect is passed to the video
+# model directly where supported.
 
 # Iterate a keyframe first (cheap), then animate the one you like
 t2v image "neon-lit alley in the rain, cyberpunk, cinematic"
@@ -66,6 +70,12 @@ model, params, endpoints and estimated cost, so you can track spend.
 - Each command prints an estimate and asks to confirm before calling fal.
 - `--max-cost` aborts if the estimate exceeds your cap (default $0.50 for a
   single clip, $10 for a batch). `--yes` skips the confirmation.
+- Estimates reconcile against **live fal prices** by default when a `FAL_KEY`
+  is set (`--no-live-price` to use the static registry; `models --live` shows
+  the live numbers). Without live data the static registry is an approximation
+  and can drift from billing — notably models with tiered/per-second pricing
+  (e.g. Hailuo charges more for 10s than 6s). The `estimated_cost_usd` sidecar
+  field reflects whichever source was used, so treat it as an estimate.
 
 ## Stitching clips
 

@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import download, falclient
 from .models import (
+    ImageModel,
     VideoModel,
     get_image_model,
     get_video_model,
     image_size_for,
 )
-from .pricing import estimate_image_cost, estimate_video_cost
+from .pricing import resolve_image_cost, resolve_video_cost
 
 
 @dataclass
@@ -37,7 +38,7 @@ class JobResult:
     video_path: Path
     estimated_cost: float
     image_path: Path | None = None
-    sidecars: list[Path] | None = None
+    sidecars: list[Path] = field(default_factory=list)
 
 
 def _clamp_duration(model: VideoModel, duration: int) -> int:
@@ -46,26 +47,36 @@ def _clamp_duration(model: VideoModel, duration: int) -> int:
     return min(model.durations, key=lambda d: abs(d - duration))
 
 
-def estimate(spec: JobSpec) -> float:
-    """Estimated USD cost for a job (keyframe + video, or video only)."""
+def estimate(spec: JobSpec, live_prices: dict[str, dict] | None = None) -> float:
+    """Estimated USD cost for a job (keyframe + video, or video only).
+
+    When ``live_prices`` is supplied (``{endpoint_id: {...}}`` from
+    :func:`pricing.fetch_live_prices`), the relevant endpoints are reconciled
+    against live fal pricing; otherwise the static registry is used.
+    """
     video_model = get_video_model(spec.video_model_key)
     duration = _clamp_duration(video_model, spec.duration)
+    endpoint = video_model.endpoint_for(image_to_video=spec.uses_image_to_video)
 
-    total = estimate_video_cost(video_model, duration=duration).cost
+    total = resolve_video_cost(
+        video_model, duration=duration, endpoint_id=endpoint, live_prices=live_prices
+    ).cost
 
     # A keyframe is only generated when animating and no image was supplied.
     if spec.keyframe and not spec.from_image:
-        total += estimate_image_cost(get_image_model(spec.image_model_key)).cost
+        total += resolve_image_cost(
+            get_image_model(spec.image_model_key), live_prices=live_prices
+        ).cost
     return round(total, 4)
 
 
-def _build_image_payload(prompt: str, aspect: str, endpoint: str, extra: dict) -> dict:
+def _build_image_payload(model: ImageModel, prompt: str, aspect: str) -> dict:
     payload: dict[str, Any] = {"prompt": prompt, "num_images": 1}
-    if "flux" in endpoint:
-        payload["image_size"] = image_size_for(aspect)
+    if model.aspect_as_size:
+        payload[model.aspect_param] = image_size_for(aspect)
     else:
-        payload["aspect_ratio"] = aspect
-    payload.update(extra)
+        payload[model.aspect_param] = aspect
+    payload.update(model.extra_params)
     return payload
 
 
@@ -79,12 +90,17 @@ def _build_video_payload(
     payload: dict[str, Any] = {"prompt": prompt, **model.extra_params}
     if image_url is not None:
         payload[model.image_param] = image_url
-    if model.duration_as_str:
-        payload["duration"] = f"{duration}{model.duration_suffix}"
-    else:
-        payload["duration"] = duration
-    # i2v endpoints derive aspect from the source image; only send it when the
-    # endpoint exposes an aspect parameter and we are not supplying an image.
+    # Some endpoints (e.g. Wan turbo) are resolution-driven and reject `duration`.
+    if model.sends_duration:
+        if model.duration_as_str:
+            payload["duration"] = f"{duration}{model.duration_suffix}"
+        else:
+            payload["duration"] = duration
+    # i2v endpoints derive aspect from the source image (Wan i2v defaults
+    # aspect_ratio="auto"); only send aspect when the endpoint exposes the param
+    # AND we are not supplying an image. NOTE: if a future i2v endpoint ignores
+    # the source image's aspect and defaults to 16:9, vertical output would be
+    # wrong here — revisit per-model if that surfaces.
     if model.aspect_param and image_url is None:
         payload[model.aspect_param] = aspect
     return payload
@@ -95,16 +111,17 @@ def generate_image_only(
     prompt: str,
     aspect: str,
     out_dir: Path,
+    live_prices: dict[str, dict] | None = None,
 ) -> tuple[Path, Path]:
     """Generate a single keyframe image and save it + a metadata sidecar."""
     model = get_image_model(image_model_key)
-    payload = _build_image_payload(prompt, aspect, model.endpoint_id, model.extra_params)
+    payload = _build_image_payload(model, prompt, aspect)
     result = falclient.run(model.endpoint_id, payload, label="image")
     url = download.extract_image_url(result)
     if not url:
         raise RuntimeError(f"No image URL in fal result: {result!r}")
     stem = f"{download.timestamp()}-{download.slugify(prompt)}-keyframe"
-    cost = estimate_image_cost(model).cost
+    cost = resolve_image_cost(model, live_prices=live_prices).cost
     media, sidecar = download.save_result(
         url=url,
         output_dir=out_dir,
@@ -123,7 +140,9 @@ def generate_image_only(
     return media, sidecar
 
 
-def run_job(spec: JobSpec, out_dir: Path) -> JobResult:
+def run_job(
+    spec: JobSpec, out_dir: Path, live_prices: dict[str, dict] | None = None
+) -> JobResult:
     """Run a job end-to-end and return paths + estimated cost.
 
     Paths:
@@ -146,10 +165,12 @@ def run_job(spec: JobSpec, out_dir: Path) -> JobResult:
         image_url = falclient.upload_file(str(spec.from_image))
     elif spec.keyframe:
         image_path, kf_sidecar = generate_image_only(
-            spec.image_model_key, spec.prompt, spec.aspect, out_dir
+            spec.image_model_key, spec.prompt, spec.aspect, out_dir, live_prices
         )
         sidecars.append(kf_sidecar)
-        est_cost += estimate_image_cost(get_image_model(spec.image_model_key)).cost
+        est_cost += resolve_image_cost(
+            get_image_model(spec.image_model_key), live_prices=live_prices
+        ).cost
         image_url = falclient.upload_file(str(image_path))
 
     image_to_video = image_url is not None
@@ -167,7 +188,9 @@ def run_job(spec: JobSpec, out_dir: Path) -> JobResult:
     if not url:
         raise RuntimeError(f"No video URL in fal result: {result!r}")
 
-    est_cost += estimate_video_cost(video_model, duration=duration).cost
+    est_cost += resolve_video_cost(
+        video_model, duration=duration, endpoint_id=endpoint, live_prices=live_prices
+    ).cost
 
     stem = f"{download.timestamp()}-{download.slugify(spec.prompt)}"
     media, sidecar = download.save_result(

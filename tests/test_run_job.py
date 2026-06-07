@@ -69,7 +69,7 @@ def test_run_job_no_keyframe(mocked, tmp_path):
     res = run_job(spec, tmp_path)
     assert res.video_path.exists()
     assert res.image_path is None
-    assert res.estimated_cost == pytest.approx(0.5)
+    assert res.estimated_cost == pytest.approx(0.10)  # wan turbo: flat $0.10/video
 
 
 def test_run_job_from_image(mocked, tmp_path):

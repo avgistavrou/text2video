@@ -14,7 +14,7 @@ from rich.table import Table
 from . import config
 from .models import IMAGE_MODELS, VIDEO_MODELS, get_image_model
 from .pipeline import JobSpec, estimate, generate_image_only, run_job
-from .pricing import estimate_image_cost, fetch_live_prices
+from .pricing import fetch_live_prices, resolve_image_cost
 
 app = typer.Typer(
     add_completion=False,
@@ -42,6 +42,35 @@ def _fail(msg: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
+def _all_endpoint_ids() -> list[str]:
+    ids = [m.endpoint_id for m in IMAGE_MODELS.values()]
+    for m in VIDEO_MODELS.values():
+        ids += [e for e in (m.t2v_endpoint, m.i2v_endpoint) if e]
+    return ids
+
+
+def _live_prices(
+    settings: config.Settings, want: bool, *, quiet: bool = False
+) -> dict[str, dict] | None:
+    """Best-effort live fal price map, or ``None`` when disabled/unavailable.
+
+    Registry prices are static and can drift from fal's live pricing (e.g. Hailuo
+    is billed per-second live vs a flat registry price), so gen/batch/estimate
+    reconcile against live values by default and fall back silently to registry.
+    """
+    if not want or not settings.has_key:
+        return None
+    config.ensure_fal_env(settings)
+    prices, reason = fetch_live_prices(
+        settings.pricing_url, _all_endpoint_ids(), settings.fal_key
+    )
+    if not prices and reason and not quiet:
+        console.print(
+            f"[dim]Live prices unavailable ({reason}); using registry estimates.[/dim]"
+        )
+    return prices or None
+
+
 def _confirm_cost(est: float, max_cost: float, *, yes: bool, label: str) -> None:
     console.print(f"[yellow]Estimated cost[/yellow] for {label}: [bold]${est:.3f}[/bold]")
     if est > max_cost:
@@ -66,6 +95,7 @@ def gen(
     out: Path = typer.Option(None, "--out", "-o", help="Output directory (default from settings)."),
     max_cost: float = typer.Option(config.DEFAULT_MAX_COST, "--max-cost", help="Abort if the estimate exceeds this (USD)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the cost confirmation prompt."),
+    live_price: bool = typer.Option(True, "--live-price/--no-live-price", help="Reconcile the estimate against live fal prices (default on)."),
 ) -> None:
     """Generate a single clip from a prompt."""
     settings = _require_key()
@@ -79,12 +109,13 @@ def gen(
         aspect=aspect,
         from_image=from_image,
     )
+    live = _live_prices(settings, live_price)
     try:
-        est = estimate(spec)
+        est = estimate(spec, live)
     except KeyError as exc:
         _fail(str(exc))
     _confirm_cost(est, max_cost, yes=yes, label=f"'{prompt[:50]}'")
-    result = run_job(spec, out_dir)
+    result = run_job(spec, out_dir, live)
     console.print(f"[bold green]Done.[/bold green] {result.video_path}")
 
 
@@ -96,16 +127,18 @@ def image(
     out: Path = typer.Option(None, "--out", "-o", help="Output directory."),
     max_cost: float = typer.Option(config.DEFAULT_MAX_COST, "--max-cost", help="Abort if estimate exceeds this (USD)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+    live_price: bool = typer.Option(True, "--live-price/--no-live-price", help="Reconcile the estimate against live fal prices (default on)."),
 ) -> None:
     """Generate just a keyframe image (cheap), to approve before animating with `gen --from-image`."""
     settings = _require_key()
     out_dir = out or settings.output_dir
+    live = _live_prices(settings, live_price)
     try:
-        est = estimate_image_cost(get_image_model(image_model)).cost
+        est = resolve_image_cost(get_image_model(image_model), live_prices=live).cost
     except KeyError as exc:
         _fail(str(exc))
     _confirm_cost(est, max_cost, yes=yes, label="keyframe")
-    path, _ = generate_image_only(image_model, prompt, aspect, out_dir)
+    path, _ = generate_image_only(image_model, prompt, aspect, out_dir, live)
     console.print(f"[bold green]Done.[/bold green] {path}")
     console.print(f"Animate it: [dim]t2v gen --from-image {path} \"<motion prompt>\"[/dim]")
 
@@ -119,10 +152,12 @@ def batch(
     stitch_reel: bool = typer.Option(False, "--stitch", help="After generating, stitch all clips into one reel (local ffmpeg)."),
     transition: str = typer.Option("none", "--transition", "-t", help="Reel transition when --stitch: 'none' or an xfade name (fade, dissolve, ...)."),
     xfade: float = typer.Option(0.5, "--xfade", help="Crossfade seconds for the reel (when --transition != none)."),
+    live_price: bool = typer.Option(True, "--live-price/--no-live-price", help="Reconcile estimates against live fal prices (default on)."),
 ) -> None:
     """Generate many clips from a YAML batch file."""
     settings = _require_key()
     out_dir = out or settings.output_dir
+    live = _live_prices(settings, live_price)
     data = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
     defaults = data.get("defaults", {})
     clips = data.get("clips", [])
@@ -145,17 +180,18 @@ def batch(
         )
 
     try:
-        total = sum(estimate(s) for s in specs)
+        ests = [estimate(s, live) for s in specs]
     except KeyError as exc:
         _fail(str(exc))
+    total = sum(ests)
     table = Table(title="Batch plan")
     table.add_column("#", justify="right")
     table.add_column("Model")
     table.add_column("Dur")
     table.add_column("Est $", justify="right")
     table.add_column("Prompt")
-    for i, s in enumerate(specs, 1):
-        table.add_row(str(i), s.video_model_key, f"{s.duration}s", f"${estimate(s):.3f}", s.prompt[:50])
+    for i, (s, e) in enumerate(zip(specs, ests), 1):
+        table.add_row(str(i), s.video_model_key, f"{s.duration}s", f"${e:.3f}", s.prompt[:50])
     console.print(table)
     _confirm_cost(total, max_cost, yes=yes, label=f"{len(specs)} clips")
 
@@ -163,7 +199,7 @@ def batch(
     for i, s in enumerate(specs, 1):
         console.rule(f"[bold]Clip {i}/{len(specs)}")
         try:
-            results.append(run_job(s, out_dir))
+            results.append(run_job(s, out_dir, live))
         except Exception as exc:  # keep going on individual failures
             console.print(f"[red]Clip {i} failed:[/red] {exc}")
 
@@ -200,11 +236,8 @@ def models(
     live_prices: dict[str, dict] = {}
     if live:
         config.ensure_fal_env(settings)
-        endpoint_ids = [m.endpoint_id for m in IMAGE_MODELS.values()]
-        for m in VIDEO_MODELS.values():
-            endpoint_ids += [e for e in (m.t2v_endpoint, m.i2v_endpoint) if e]
         live_prices, reason = fetch_live_prices(
-            settings.pricing_url, endpoint_ids, settings.fal_key
+            settings.pricing_url, _all_endpoint_ids(), settings.fal_key
         )
         if reason:
             console.print(
@@ -297,6 +330,7 @@ def estimate_cmd(
     image_model: str = typer.Option(config.DEFAULT_IMAGE_MODEL, "--image-model"),
     keyframe: bool = typer.Option(True, "--keyframe/--no-keyframe"),
     aspect: str = typer.Option(config.DEFAULT_ASPECT, "--aspect", "-a"),
+    live_price: bool = typer.Option(True, "--live-price/--no-live-price", help="Reconcile against live fal prices when a FAL_KEY is set (default on)."),
 ) -> None:
     """Print the estimated cost for a job without spending anything."""
     spec = JobSpec(
@@ -307,14 +341,16 @@ def estimate_cmd(
         duration=duration,
         aspect=aspect,
     )
+    live = _live_prices(config.load_settings(), live_price)
     try:
-        est = estimate(spec)
+        est = estimate(spec, live)
     except KeyError as exc:
         _fail(str(exc))
     pipeline = "keyframe -> image-to-video" if keyframe else "direct text-to-video"
+    source = "live-reconciled" if live else "registry estimate"
     console.print(
         f"[bold]Estimate:[/bold] ${est:.3f}  "
-        f"({model}, {duration}s, {aspect}, {pipeline})"
+        f"({model}, {duration}s, {aspect}, {pipeline}; {source})"
     )
 
 

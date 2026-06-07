@@ -45,6 +45,10 @@ class ImageModel:
     price_mode: PriceMode
     price: float
     verify: bool = False
+    # Param name for aspect/size, and whether it takes an image_size keyword
+    # ("landscape_16_9") vs a raw aspect ratio ("16:9").
+    aspect_param: str = "image_size"
+    aspect_as_size: bool = True
     extra_params: dict = field(default_factory=dict)
 
 
@@ -67,6 +71,8 @@ class VideoModel:
     aspect_param: str | None = None
     # Name of the starting-image parameter for image-to-video calls.
     image_param: str = "image_url"
+    # Whether the endpoint accepts a `duration` param (some are resolution-only).
+    sends_duration: bool = True
     extra_params: dict = field(default_factory=dict)
 
     def endpoint_for(self, *, image_to_video: bool) -> str | None:
@@ -87,6 +93,8 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         endpoint_id="fal-ai/bytedance/seedream/v4/text-to-image",
         price_mode=PriceMode.PER_IMAGE,
         price=0.03,
+        aspect_param="aspect_ratio",
+        aspect_as_size=False,
     ),
     "flux2-pro": ImageModel(
         key="flux2-pro",
@@ -116,7 +124,7 @@ VIDEO_MODELS: dict[str, VideoModel] = {
         key="kling3-pro",
         label="Kling 3 Pro - premium cinematic",
         price_mode=PriceMode.PER_SECOND,
-        price=0.224,
+        price=0.14,
         t2v_endpoint="fal-ai/kling-video/v3/pro/text-to-video",
         i2v_endpoint="fal-ai/kling-video/v3/pro/image-to-video",
         durations=(5, 10),
@@ -124,33 +132,36 @@ VIDEO_MODELS: dict[str, VideoModel] = {
         aspect_param="aspect_ratio",
         image_param="start_image_url",
     ),
-    # Fixed price per clip regardless of length.
+    # Tiered flat price: $0.28 per 6s clip, $0.56 per 10s clip (default 6s).
     "hailuo": VideoModel(
         key="hailuo",
-        label="Hailuo 2.3 Standard - fixed price per clip",
+        label="Hailuo 02 Standard - fixed price per clip",
         price_mode=PriceMode.PER_GENERATION,
         price=0.28,
         t2v_endpoint="fal-ai/minimax/hailuo-02/standard/text-to-video",
         i2v_endpoint="fal-ai/minimax/hailuo-02/standard/image-to-video",
-        durations=(6,),
+        durations=(6, 10),
         duration_as_str=True,
     ),
-    # Budget open-weight model.
+    # Budget open-weight model. Turbo endpoints are flat-priced per video and
+    # resolution-driven (no duration param); aspect_ratio defaults to "auto".
     "wan": VideoModel(
         key="wan",
-        label="Wan 2.2 A14B - budget, open weights",
-        price_mode=PriceMode.PER_SECOND,
+        label="Wan 2.2 A14B Turbo - budget, open weights",
+        price_mode=PriceMode.PER_GENERATION,
         price=0.10,
-        t2v_endpoint="fal-ai/wan/v2.2-a14b/text-to-video",
+        t2v_endpoint="fal-ai/wan/v2.2-a14b/text-to-video/turbo",
         i2v_endpoint="fal-ai/wan/v2.2-a14b/image-to-video/turbo",
         durations=(5,),
+        sends_duration=False,
+        aspect_param="aspect_ratio",
     ),
     # Cheapest drafting tier: LTX-2.3 Fast, billed per second (1080p).
     "ltx2": VideoModel(
         key="ltx2",
         label="LTX-2.3 Fast - cheapest drafts",
         price_mode=PriceMode.PER_SECOND,
-        price=0.04,
+        price=0.06,
         t2v_endpoint="fal-ai/ltx-2.3/text-to-video/fast",
         i2v_endpoint="fal-ai/ltx-2.3/image-to-video/fast",
         durations=(5, 8),
