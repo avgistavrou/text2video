@@ -11,14 +11,13 @@ from typing import Any
 import requests
 
 
-def _slugify(text: str, max_len: int = 40) -> str:
+def slugify(text: str, max_len: int = 40) -> str:
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", text.strip().lower()).strip("-")
     return (slug[:max_len].rstrip("-")) or "clip"
 
 
-def timestamp_slug(prompt: str) -> str:
-    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return f"{ts}_{_slugify(prompt)}"
+def timestamp() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
 def extract_video_url(result: dict[str, Any]) -> str:
@@ -72,3 +71,21 @@ def write_sidecar(media_path: Path, metadata: dict[str, Any]) -> Path:
     metadata = {"created_at": datetime.now(timezone.utc).isoformat(), **metadata}
     sidecar.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return sidecar
+
+
+def save_result(
+    *,
+    url: str,
+    output_dir: Path,
+    stem: str,
+    suffix: str,
+    meta: dict[str, Any],
+) -> tuple[Path, Path]:
+    """Download a result URL to ``output_dir/stem+suffix`` and write its sidecar.
+
+    Returns ``(media_path, sidecar_path)``.
+    """
+    dest = Path(output_dir) / f"{stem}{suffix}"
+    media = download(url, dest)
+    sidecar = write_sidecar(media, meta)
+    return media, sidecar

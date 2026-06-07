@@ -12,7 +12,6 @@ from .models import (
     get_image_model,
     get_video_model,
     image_size_for,
-    resolution_for,
 )
 from .pricing import estimate_image_cost, estimate_video_cost
 
@@ -50,12 +49,9 @@ def _clamp_duration(model: VideoModel, duration: int) -> int:
 def estimate(spec: JobSpec) -> float:
     """Estimated USD cost for a job (keyframe + video, or video only)."""
     video_model = get_video_model(spec.video_model_key)
-    width, height = resolution_for(spec.aspect)
     duration = _clamp_duration(video_model, spec.duration)
 
-    total = estimate_video_cost(
-        video_model, duration=duration, width=width, height=height
-    ).cost
+    total = estimate_video_cost(video_model, duration=duration).cost
 
     # A keyframe is only generated when animating and no image was supplied.
     if spec.keyframe and not spec.from_image:
@@ -82,8 +78,11 @@ def _build_video_payload(
 ) -> dict:
     payload: dict[str, Any] = {"prompt": prompt, **model.extra_params}
     if image_url is not None:
-        payload["image_url"] = image_url
-    payload["duration"] = str(duration) if model.duration_as_str else duration
+        payload[model.image_param] = image_url
+    if model.duration_as_str:
+        payload["duration"] = f"{duration}{model.duration_suffix}"
+    else:
+        payload["duration"] = duration
     # i2v endpoints derive aspect from the source image; only send it when the
     # endpoint exposes an aspect parameter and we are not supplying an image.
     if model.aspect_param and image_url is None:
@@ -136,7 +135,6 @@ def run_job(spec: JobSpec, out_dir: Path) -> JobResult:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     video_model = get_video_model(spec.video_model_key)
-    width, height = resolution_for(spec.aspect)
     duration = _clamp_duration(video_model, spec.duration)
 
     sidecars: list[Path] = []
@@ -169,10 +167,7 @@ def run_job(spec: JobSpec, out_dir: Path) -> JobResult:
     if not url:
         raise RuntimeError(f"No video URL in fal result: {result!r}")
 
-    video_cost = estimate_video_cost(
-        video_model, duration=duration, width=width, height=height
-    ).cost
-    est_cost += video_cost
+    est_cost += estimate_video_cost(video_model, duration=duration).cost
 
     stem = f"{download.timestamp()}-{download.slugify(spec.prompt)}"
     media, sidecar = download.save_result(

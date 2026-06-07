@@ -19,8 +19,8 @@ DEFAULT_IMAGE_MODEL = "flux-dev"
 DEFAULT_ASPECT = "16:9"
 DEFAULT_MAX_COST = 0.50
 DEFAULT_OUTPUT_DIR = "outputs"
-# fal's pricing surface is not a stable public contract; override via env.
-DEFAULT_PRICING_URL = "https://fal.ai/api/models/pricing"
+# fal Platform API for model pricing. Note: may require an Admin-scoped key.
+DEFAULT_PRICING_URL = "https://api.fal.ai/v1/models/pricing"
 
 
 @dataclass(frozen=True)

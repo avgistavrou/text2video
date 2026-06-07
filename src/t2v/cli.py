@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 import yaml
@@ -11,9 +12,9 @@ from rich.console import Console
 from rich.table import Table
 
 from . import config
-from .models import IMAGE_MODELS, VIDEO_MODELS
+from .models import IMAGE_MODELS, VIDEO_MODELS, get_image_model
 from .pipeline import JobSpec, estimate, generate_image_only, run_job
-from .pricing import fetch_live_prices
+from .pricing import estimate_image_cost, fetch_live_prices
 
 app = typer.Typer(
     add_completion=False,
@@ -35,9 +36,10 @@ def _require_key() -> config.Settings:
     return settings
 
 
-def _die(msg: str) -> "typer.Exit":
+def _fail(msg: str) -> NoReturn:
+    """Print an error and abort. Raises, so it can't silently no-op if misused."""
     console.print(f"[red]{msg}[/red]")
-    return typer.Exit(code=1)
+    raise typer.Exit(code=1)
 
 
 def _confirm_cost(est: float, max_cost: float, *, yes: bool, label: str) -> None:
@@ -80,7 +82,7 @@ def gen(
     try:
         est = estimate(spec)
     except KeyError as exc:
-        raise _die(str(exc)) from exc
+        _fail(str(exc))
     _confirm_cost(est, max_cost, yes=yes, label=f"'{prompt[:50]}'")
     result = run_job(spec, out_dir)
     console.print(f"[bold green]Done.[/bold green] {result.video_path}")
@@ -98,10 +100,10 @@ def image(
     """Generate just a keyframe image (cheap), to approve before animating with `gen --from-image`."""
     settings = _require_key()
     out_dir = out or settings.output_dir
-    from .pricing import estimate_image_cost
-    from .models import get_image_model
-
-    est = estimate_image_cost(get_image_model(image_model)).cost
+    try:
+        est = estimate_image_cost(get_image_model(image_model)).cost
+    except KeyError as exc:
+        _fail(str(exc))
     _confirm_cost(est, max_cost, yes=yes, label="keyframe")
     path, _ = generate_image_only(image_model, prompt, aspect, out_dir)
     console.print(f"[bold green]Done.[/bold green] {path}")
@@ -145,7 +147,7 @@ def batch(
     try:
         total = sum(estimate(s) for s in specs)
     except KeyError as exc:
-        raise _die(str(exc)) from exc
+        _fail(str(exc))
     table = Table(title="Batch plan")
     table.add_column("#", justify="right")
     table.add_column("Model")
@@ -201,9 +203,13 @@ def models(
         endpoint_ids = [m.endpoint_id for m in IMAGE_MODELS.values()]
         for m in VIDEO_MODELS.values():
             endpoint_ids += [e for e in (m.t2v_endpoint, m.i2v_endpoint) if e]
-        live_prices = fetch_live_prices(settings.pricing_url, endpoint_ids, settings.fal_key)
-        if not live_prices:
-            console.print("[yellow]Live prices unavailable; showing registry prices.[/yellow]")
+        live_prices, reason = fetch_live_prices(
+            settings.pricing_url, endpoint_ids, settings.fal_key
+        )
+        if reason:
+            console.print(
+                f"[yellow]Live prices unavailable ({reason}); showing registry prices.[/yellow]"
+            )
 
     vtable = Table(title="Video models")
     vtable.add_column("Key")
@@ -239,11 +245,11 @@ def _parse_resolution(value: str | None) -> tuple[int | None, int | None]:
         return None, None
     sep = "x" if "x" in value.lower() else (":" if ":" in value else None)
     if sep is None:
-        raise _die(f"Invalid --resolution '{value}'. Use WxH, e.g. 1920x1080.")
+        _fail(f"Invalid --resolution '{value}'. Use WxH, e.g. 1920x1080.")
     try:
         w, h = (int(x) for x in value.lower().split("x" if sep == "x" else ":", 1))
-    except ValueError as exc:
-        raise _die(f"Invalid --resolution '{value}'. Use WxH, e.g. 1920x1080.") from exc
+    except ValueError:
+        _fail(f"Invalid --resolution '{value}'. Use WxH, e.g. 1920x1080.")
     return w, h
 
 
@@ -265,7 +271,7 @@ def stitch(
     if from_dir is not None:
         paths += sorted(from_dir.glob(pattern))
     if not paths:
-        raise _die("No clips given. Pass clip paths or --dir <folder> [--pattern '*.mp4'].")
+        _fail("No clips given. Pass clip paths or --dir <folder> [--pattern '*.mp4'].")
 
     width, height = _parse_resolution(resolution)
     out_path = out or (config.load_settings().output_dir / f"reel_{datetime.now():%Y%m%d-%H%M%S}.mp4")
@@ -280,7 +286,7 @@ def stitch(
             fps=fps,
         )
     except (postprocess.FFmpegError, FileNotFoundError) as exc:
-        raise _die(str(exc)) from exc
+        _fail(str(exc))
     console.print(f"[bold green]Done.[/bold green] {result}")
 
 
@@ -304,7 +310,7 @@ def estimate_cmd(
     try:
         est = estimate(spec)
     except KeyError as exc:
-        raise _die(str(exc)) from exc
+        _fail(str(exc))
     pipeline = "keyframe -> image-to-video" if keyframe else "direct text-to-video"
     console.print(
         f"[bold]Estimate:[/bold] ${est:.3f}  "

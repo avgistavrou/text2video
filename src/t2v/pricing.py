@@ -25,26 +25,13 @@ def estimate_image_cost(model: ImageModel, num_images: int = 1) -> CostLine:
     )
 
 
-def estimate_video_cost(
-    model: VideoModel,
-    *,
-    duration: int,
-    width: int,
-    height: int,
-) -> CostLine:
+def estimate_video_cost(model: VideoModel, *, duration: int) -> CostLine:
     if model.price_mode is PriceMode.PER_SECOND:
         cost = model.price * duration
         detail = f"{duration}s @ ${model.price:.4f}/s"
     elif model.price_mode is PriceMode.PER_GENERATION:
         cost = model.price
         detail = f"flat ${model.price:.4f}/clip"
-    elif model.price_mode is PriceMode.PER_MEGAPIXEL:
-        megapixels = (width * height * model.fps * duration) / 1_000_000
-        cost = model.price * megapixels
-        detail = (
-            f"{megapixels:.1f} MP "
-            f"({width}x{height} x {model.fps}fps x {duration}s) @ ${model.price:.4f}/MP"
-        )
     else:  # PER_IMAGE shouldn't apply to video, but stay defensive.
         cost = model.price
         detail = f"flat ${model.price:.4f}"
@@ -56,22 +43,31 @@ def fetch_live_prices(
     endpoint_ids: list[str],
     fal_key: str | None,
     timeout: float = 15.0,
-) -> dict[str, dict]:
-    """Best-effort live price lookup. Returns {endpoint_id: {price, unit}}.
+) -> tuple[dict[str, dict], str | None]:
+    """Best-effort live price lookup.
 
-    Never raises: on any failure returns an empty dict so callers fall back to
-    the static registry prices.
+    Returns ``(prices, error_reason)``. ``prices`` is ``{endpoint_id: {...}}``;
+    ``error_reason`` is ``None`` on success or a short human-readable string so
+    callers can distinguish "no key" / "endpoint moved" / "no data" from a
+    genuine empty result.
     """
     if not endpoint_ids:
-        return {}
-    headers = {"Authorization": f"Key {fal_key}"} if fal_key else {}
+        return {}, "no endpoints requested"
+    if not fal_key:
+        return {}, "no FAL_KEY set"
+    headers = {"Authorization": f"Key {fal_key}"}
     params = [("endpoint_id", eid) for eid in endpoint_ids]
     try:
         resp = requests.get(pricing_url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
         payload = resp.json()
-    except (requests.RequestException, ValueError):
-        return {}
+    except requests.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else "?"
+        return {}, f"HTTP {status} from {pricing_url} (an Admin-scoped key may be required)"
+    except requests.RequestException as exc:
+        return {}, f"request failed: {exc}"
+    except ValueError:
+        return {}, "response was not valid JSON"
 
     out: dict[str, dict] = {}
     for item in payload.get("prices", []):
@@ -82,4 +78,6 @@ def fetch_live_prices(
                 "unit": item.get("unit"),
                 "currency": item.get("currency", "USD"),
             }
-    return out
+    if not out:
+        return {}, "no prices returned for the requested endpoints"
+    return out, None

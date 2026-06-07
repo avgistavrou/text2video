@@ -16,7 +16,6 @@ class PriceMode(str, Enum):
     PER_SECOND = "per_second"          # billed per second of video
     PER_GENERATION = "per_generation"  # flat price per clip
     PER_IMAGE = "per_image"            # flat price per ~1MP image
-    PER_MEGAPIXEL = "per_megapixel"    # billed per megapixel of video data
 
 
 # Aspect ratio -> (width, height) used for keyframes and cost estimates.
@@ -62,8 +61,12 @@ class VideoModel:
     verify: bool = False
     # Some endpoints expect duration as an int, some as a string ("5").
     duration_as_str: bool = False
+    # Suffix appended to the duration string, e.g. "s" for LTX ("5s").
+    duration_suffix: str = ""
     # Name of the aspect-ratio parameter this endpoint accepts (None = omit it).
     aspect_param: str | None = None
+    # Name of the starting-image parameter for image-to-video calls.
+    image_param: str = "image_url"
     extra_params: dict = field(default_factory=dict)
 
     def endpoint_for(self, *, image_to_video: bool) -> str | None:
@@ -84,7 +87,6 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         endpoint_id="fal-ai/bytedance/seedream/v4/text-to-image",
         price_mode=PriceMode.PER_IMAGE,
         price=0.03,
-        verify=True,
     ),
     "flux2-pro": ImageModel(
         key="flux2-pro",
@@ -92,7 +94,6 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         endpoint_id="fal-ai/flux-2-pro",
         price_mode=PriceMode.PER_IMAGE,
         price=0.04,
-        verify=True,
     ),
 }
 
@@ -121,7 +122,7 @@ VIDEO_MODELS: dict[str, VideoModel] = {
         durations=(5, 10),
         duration_as_str=True,
         aspect_param="aspect_ratio",
-        verify=True,
+        image_param="start_image_url",
     ),
     # Fixed price per clip regardless of length.
     "hailuo": VideoModel(
@@ -144,16 +145,17 @@ VIDEO_MODELS: dict[str, VideoModel] = {
         i2v_endpoint="fal-ai/wan/v2.2-a14b/image-to-video/turbo",
         durations=(5,),
     ),
-    # Cheapest drafting tier, billed by megapixels of output.
+    # Cheapest drafting tier: LTX-2.3 Fast, billed per second (1080p).
     "ltx2": VideoModel(
         key="ltx2",
-        label="LTX-2 - cheapest drafts, megapixel-billed",
-        price_mode=PriceMode.PER_MEGAPIXEL,
-        price=0.0018,
-        t2v_endpoint="fal-ai/ltxv-2/text-to-video",
-        i2v_endpoint="fal-ai/ltxv-2/image-to-video",
+        label="LTX-2.3 Fast - cheapest drafts",
+        price_mode=PriceMode.PER_SECOND,
+        price=0.04,
+        t2v_endpoint="fal-ai/ltx-2.3/text-to-video/fast",
+        i2v_endpoint="fal-ai/ltx-2.3/image-to-video/fast",
         durations=(5, 8),
-        verify=True,
+        duration_as_str=True,
+        duration_suffix="s",
     ),
 }
 
